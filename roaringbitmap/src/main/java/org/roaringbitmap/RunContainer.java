@@ -25,6 +25,14 @@ import java.util.Iterator;
  */
 public final class RunContainer extends Container implements Cloneable {
   private static final int DEFAULT_INIT_SIZE = 4;
+
+  /**
+   * The largest number of runs we keep in a run container after an in-place update. A run
+   * container with more runs uses more than 8 kB (2 + 4 * 2048 bytes serialized), so a bitmap
+   * container, or an array container, is always smaller.
+   */
+  static final int MAX_RUNS = 2047;
+
   private static final boolean ENABLE_GALLOPING_AND = false;
 
   private static final long serialVersionUID = 1L;
@@ -207,7 +215,7 @@ public final class RunContainer extends Container implements Cloneable {
 
   private RunContainer(int nbrruns, char[] valueslength) {
     this.nbrruns = nbrruns;
-    this.valueslength = Arrays.copyOf(valueslength, valueslength.length);
+    this.valueslength = valueslength.clone();
   }
 
   /**
@@ -295,7 +303,7 @@ public final class RunContainer extends Container implements Cloneable {
     makeRoomAtIndex(index + 1);
     setValue(index + 1, k);
     setLength(index + 1, (char) 0);
-    return this;
+    return toBitmapOrArrayIfTooManyRuns();
   }
 
   @Override
@@ -1089,11 +1097,7 @@ public final class RunContainer extends Container implements Cloneable {
 
   @Override
   public int hashCode() {
-    int hash = 0;
-    for (int k = 0; k < nbrruns * 2; ++k) {
-      hash += 31 * hash + valueslength[k];
-    }
-    return hash;
+    return ContainerHash.hashRuns(valueslength, nbrruns);
   }
 
   @Override
@@ -1108,8 +1112,7 @@ public final class RunContainer extends Container implements Cloneable {
     }
 
     if (begin == end - 1) {
-      add((char) begin);
-      return this;
+      return add((char) begin);
     }
 
     int bIndex = unsignedInterleavedBinarySearch(this.valueslength, 0, this.nbrruns, (char) begin);
@@ -1161,7 +1164,7 @@ public final class RunContainer extends Container implements Cloneable {
               makeRoomAtIndex(eIndex + 1);
               setValue(eIndex + 1, (char) begin);
               setLength(eIndex + 1, (char) (end - 1 - begin));
-              return this;
+              return toBitmapOrArrayIfTooManyRuns();
 
             } else {
               bIndex++;
@@ -1190,7 +1193,7 @@ public final class RunContainer extends Container implements Cloneable {
           setValue(0, (char) begin);
           setLength(0, (char) (end - 1 - begin));
         }
-        return this;
+        return toBitmapOrArrayIfTooManyRuns();
       }
     }
   }
@@ -1536,7 +1539,7 @@ public final class RunContainer extends Container implements Cloneable {
 
   @Override
   public Container ior(RunContainer x) {
-    if (isFull()) {
+    if (x == this || isFull()) {
       return this;
     }
 
@@ -1590,8 +1593,7 @@ public final class RunContainer extends Container implements Cloneable {
       throw new IllegalArgumentException("Invalid range [" + begin + "," + end + ")");
     }
     if (begin == end - 1) {
-      remove((char) begin);
-      return this;
+      return remove((char) begin);
     }
 
     int bIndex = unsignedInterleavedBinarySearch(this.valueslength, 0, this.nbrruns, (char) begin);
@@ -1650,7 +1652,7 @@ public final class RunContainer extends Container implements Cloneable {
                 makeRoomAtIndex(bIndex);
                 closeValueLength(begin - 1, bIndex);
                 initValueLength(end, bIndex + 1);
-                return this;
+                return toBitmapOrArrayIfTooManyRuns();
               }
               // removed area extends beyond run.
               closeValueLength(begin - 1, bIndex);
@@ -2044,6 +2046,26 @@ public final class RunContainer extends Container implements Cloneable {
   }
 
   @Override
+  public int findIndex(char x) {
+    int run = unsignedInterleavedBinarySearch(valueslength, 0, nbrruns, x);
+    if (run < 0) {
+      run = -run - 2;
+    }
+    if (run < 0) {
+      return -1;
+    }
+    int offset = x - getValue(run);
+    if (offset > getLength(run)) {
+      return -1;
+    }
+    int index = offset;
+    for (int i = 0; i < run; i++) {
+      index += getLength(i) + 1;
+    }
+    return index;
+  }
+
+  @Override
   public void readExternal(ObjectInput in) throws IOException {
     deserialize(in);
   }
@@ -2093,7 +2115,7 @@ public final class RunContainer extends Container implements Cloneable {
         makeRoomAtIndex(index + 1);
         this.setValue(index + 1, (char) newvalue);
         this.setLength(index + 1, (char) newlength);
-        return this;
+        return toBitmapOrArrayIfTooManyRuns();
 
       } else if (offset == le) {
         decrementLength(index);
@@ -2347,6 +2369,15 @@ public final class RunContainer extends Container implements Cloneable {
     }
     answer.cardinality = card;
     return answer;
+  }
+
+  // convert to bitmap or array if there are more runs than MAX_RUNS; cheaper than
+  // toEfficientContainer since the cardinality is computed only when converting
+  private Container toBitmapOrArrayIfTooManyRuns() {
+    if (this.nbrruns > MAX_RUNS) {
+      return toBitmapOrArrayContainer(getCardinality());
+    }
+    return this;
   }
 
   // convert to bitmap or array *if needed*
