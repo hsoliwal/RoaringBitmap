@@ -7,6 +7,7 @@ package org.roaringbitmap.buffer;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
 import org.roaringbitmap.AppendableStorage;
+import org.roaringbitmap.ContainerHash;
 import org.roaringbitmap.InvalidRoaringFormat;
 import org.roaringbitmap.Util;
 
@@ -129,8 +130,8 @@ public final class MutableRoaringArray
       System.arraycopy(appendage.values, 0, values, size, appendage.size);
       size += appendage.size;
     } else if (size == 0 && appendage.size != 0) {
-      keys = Arrays.copyOf(appendage.keys, appendage.keys.length);
-      values = Arrays.copyOf(appendage.values, appendage.values.length);
+      keys = appendage.keys.clone();
+      values = appendage.values.clone();
       size = appendage.size;
     }
   }
@@ -628,7 +629,7 @@ public final class MutableRoaringArray
   public int hashCode() {
     int hashvalue = 0;
     for (int k = 0; k < this.size; ++k) {
-      hashvalue = 31 * hashvalue + keys[k] * 0xF0F0F0 + values[k].hashCode();
+      hashvalue = 31 * hashvalue + ContainerHash.hashEntry(keys[k], values[k].hashCode());
     }
     return hashvalue;
   }
@@ -670,6 +671,17 @@ public final class MutableRoaringArray
     deserialize(in);
   }
 
+  /**
+   * Shifts the entries from index i onward by n positions. It leaves n stale entries at index i: the
+   * caller must overwrite them or remove them with removeIndexRange.
+   */
+  void openGap(int i, int n) {
+    extendArray(n);
+    System.arraycopy(keys, i, keys, i + n, size - i);
+    System.arraycopy(values, i, values, i + n, size - i);
+    size += n;
+  }
+
   protected void removeAtIndex(int i) {
     System.arraycopy(keys, i + 1, keys, i, size - i - 1);
     keys[size - 1] = 0;
@@ -680,7 +692,10 @@ public final class MutableRoaringArray
 
   static final int MERGE_OR = 0;
   static final int MERGE_XOR = 1;
+  /** Lazy union that first converts the receiver's container to a bitmap, as naivelazyor does. */
   static final int MERGE_LAZY_OR = 2;
+  /** Lazy union that keeps the receiver's container type, as lazyor does. */
+  static final int MERGE_LAZY_OR_KEEP_TYPE = 3;
 
   /**
    * Finishes an in-place union/xor/lazy-union ({@code op}) once the receiver's structure must
@@ -741,6 +756,8 @@ public final class MutableRoaringArray
           c = this.values[left].ixor(other.getContainerAtIndex(right));
         } else if (op == MERGE_LAZY_OR) {
           c = this.values[left].toBitmapContainer().lazyIOR(other.getContainerAtIndex(right));
+        } else if (op == MERGE_LAZY_OR_KEEP_TYPE) {
+          c = this.values[left].lazyIOR(other.getContainerAtIndex(right));
         } else {
           c = this.values[left].ior(other.getContainerAtIndex(right));
         }

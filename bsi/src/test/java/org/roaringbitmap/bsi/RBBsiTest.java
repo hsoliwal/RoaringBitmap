@@ -12,6 +12,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -243,6 +244,45 @@ public class RBBsiTest {
     Assertions.assertArrayEquals(new int[] {1, 2, 3}, result.toArray());
   }
 
+  @Test
+  public void testNotEQOutOfRangePredicate() {
+    RoaringBitmapSliceIndex bsi = new RoaringBitmapSliceIndex();
+    bsi.setValue(1, 99);
+    bsi.setValue(2, 1);
+    bsi.setValue(3, 50);
+
+    // maxValue is 99, so the slice array holds 7 bits. The predicate 129 (= 128 + 1)
+    // is greater than maxValue but shares its low 7 bits with the value 1 stored for
+    // column 2. No stored value equals 129, so NEQ must match every column.
+    RoaringBitmap result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 129, 0, null);
+    Assertions.assertArrayEquals(new int[] {1, 2, 3}, result.toArray());
+  }
+
+  @Test
+  public void testNotEQWithFoundSet() {
+    RoaringBitmapSliceIndex bsi = new RoaringBitmapSliceIndex();
+    bsi.setValue(1, 99);
+    bsi.setValue(2, 1);
+    bsi.setValue(3, 50);
+    bsi.setValue(5, 1);
+
+    // Column 4 is in the found set but has no value; column 5 has a value but is
+    // outside the found set. Neither may appear in a NEQ result, whether or not the
+    // predicate lies within [minValue, maxValue].
+    RoaringBitmap foundSet = RoaringBitmap.bitmapOf(1, 2, 3, 4);
+    RoaringBitmap result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 50, 0, foundSet);
+    Assertions.assertArrayEquals(new int[] {1, 2}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 51, 0, foundSet);
+    Assertions.assertArrayEquals(new int[] {1, 2, 3}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 1, 0, foundSet);
+    Assertions.assertArrayEquals(new int[] {1, 3}, result.toArray());
+    // out of range predicates
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, 129, 0, foundSet);
+    Assertions.assertArrayEquals(new int[] {1, 2, 3}, result.toArray());
+    result = bsi.compare(BitmapSliceIndex.Operation.NEQ, -1, 0, foundSet);
+    Assertions.assertArrayEquals(new int[] {1, 2, 3}, result.toArray());
+  }
+
   // parallel operation test
 
   @Test
@@ -454,6 +494,101 @@ public class RBBsiTest {
     Assertions.assertEquals(1024, many.getValue(1).getKey());
     Assertions.assertEquals(3, many.getValue(2).getKey());
     Assertions.assertEquals(11, many.bitCount());
+  }
+
+  // The batch is below the current minimum and above the current maximum.
+  @Test
+  public void setValuesWideFirstRowDoesNotClearNewColumns() {
+    RoaringBitmapSliceIndex index = new RoaringBitmapSliceIndex();
+    List<Pair<Integer, Integer>> values = new ArrayList<>();
+    values.add(Pair.newPair(0, 1 << 20));
+    for (int column = 1; column <= 32; column++) {
+      values.add(Pair.newPair(column, 1));
+    }
+    index.setValues(values);
+
+    Assertions.assertEquals(1 << 20, index.getValue(0).getKey());
+    for (int column = 1; column <= 32; column++) {
+      Assertions.assertEquals(1, index.getValue(column).getKey());
+    }
+
+    index.setValues(Arrays.asList(Pair.newPair(1, 0), Pair.newPair(0, 1)));
+    Assertions.assertEquals(0, index.getValue(1).getKey());
+    Assertions.assertEquals(1, index.getValue(0).getKey());
+    Assertions.assertEquals(1, index.getValue(2).getKey());
+    Assertions.assertTrue(index.valueExist(1L));
+
+    index.setValue(3, 1 << 20);
+    index.setValue(3, 2);
+    Assertions.assertEquals(2, index.getValue(3).getKey());
+  }
+
+  @Test
+  public void setValuesBothLowersMinAndRaisesMax() {
+    RoaringBitmapSliceIndex index = new RoaringBitmapSliceIndex();
+    index.setValue(0, 4);
+
+    index.setValues(Arrays.asList(Pair.newPair(1, 1), Pair.newPair(2, 8)));
+
+    Assertions.assertEquals(1, index.getValue(1).getKey());
+    Assertions.assertEquals(8, index.getValue(2).getKey());
+    Assertions.assertEquals(4, index.getValue(0).getKey());
+    Assertions.assertEquals(4, index.bitCount());
+    Assertions.assertTrue(
+        index.compare(BitmapSliceIndex.Operation.GT, 4, 0, null).contains(2));
+  }
+
+  @Test
+  public void removedExistenceClearsStaleSliceBits() {
+    RoaringBitmapSliceIndex index = new RoaringBitmapSliceIndex();
+    index.setValue(6, 4);
+    index.getExistenceBitmap().remove(6);
+    RoaringBitmapSliceIndex copy = index.clone();
+
+    index.setValue(6, 1);
+    copy.setValue(6, 1);
+
+    Assertions.assertEquals(1, index.getValue(6).getKey());
+    Assertions.assertTrue(index.getValue(6).getRight());
+    Assertions.assertEquals(1, copy.getValue(6).getKey());
+
+    index.setValue(8, 1 << 20);
+    index.setValue(9, 1);
+    Assertions.assertEquals(1 << 20, index.getValue(8).getKey());
+    Assertions.assertEquals(1, index.getValue(9).getKey());
+  }
+
+  @Test
+  public void setValuesSuppliedBoundsGrowsForOutsideValues() {
+    RoaringBitmapSliceIndex index = new RoaringBitmapSliceIndex();
+    index.setValue(0, 4);
+
+    index.setValues(Arrays.asList(Pair.newPair(1, 8), Pair.newPair(2, 0)), 4, 4);
+
+    Assertions.assertEquals(8, index.getValue(1).getKey());
+    Assertions.assertEquals(0, index.getValue(2).getKey());
+    Assertions.assertTrue(index.getValue(2).getRight());
+    Assertions.assertEquals(4, index.getValue(0).getKey());
+    Assertions.assertEquals(4, index.bitCount());
+    Assertions.assertTrue(index.compare(BitmapSliceIndex.Operation.GT, 4, 0, null).contains(1));
+  }
+
+  @Test
+  public void setValuesRepeatedColumnClearsThePreviousWideValue() {
+    RoaringBitmapSliceIndex index = new RoaringBitmapSliceIndex();
+    index.setValue(7, 1 << 10);
+
+    index.setValues(
+        Arrays.asList(
+            Pair.newPair(1, 1),
+            Pair.newPair(7, 1 << 20),
+            Pair.newPair(7, 3),
+            Pair.newPair(8, 1 << 21)));
+
+    Assertions.assertEquals(1, index.getValue(1).getKey());
+    Assertions.assertEquals(3, index.getValue(7).getKey());
+    Assertions.assertEquals(1 << 21, index.getValue(8).getKey());
+    Assertions.assertFalse(index.compare(BitmapSliceIndex.Operation.GT, 4, 0, null).contains(7));
   }
 
   @Test

@@ -59,9 +59,10 @@ subprojects {
 
         withType<Test> {
             val javaToolchains = project.extensions.getByType<JavaToolchainService>()
-            val requestedVersion = (project.properties["testOnJava"] ?: "11").toString().toInt()
-            val currentVersion = JavaVersion.current().majorVersion.toInt()
-            val versionToUse = if (currentVersion > requestedVersion) currentVersion else requestedVersion
+            // Keep the default for local builds, but never raise an explicit test JDK to the daemon JDK.
+            val versionToUse = project.findProperty("testOnJava")?.toString()?.toInt()
+                ?: maxOf(11, JavaVersion.current().majorVersion.toInt())
+            systemProperty("org.roaringbitmap.testOnJava", versionToUse.toString())
             javaLauncher.set(javaToolchains.launcherFor {
                 languageVersion.set(JavaLanguageVersion.of(versionToUse))
             })

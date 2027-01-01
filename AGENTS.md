@@ -74,6 +74,27 @@ The fuzzing harnesses under `fuzz-tests/` and the deserialization tests in the t
 
 When triaging such reports, point to the validation requirement (`validate()`) documented in the README and close as "not a bug / user error / documented behavior."
 
+## Bug Reports and Fixes
+
+We only accept bug reports, and pull requests fixing bugs, that concern our
+public API as documented in our [README](README.md) and in the
+[API docs](http://www.javadoc.io/doc/org.roaringbitmap/RoaringBitmap/).
+
+Other methods are internal.
+We do not accept reports about what happens when an internal method is called
+directly.
+
+Before you report or fix a bug, check that it can be reproduced through the
+documented API: look at the callers, as they may already exclude the problematic
+input. Include a short program that calls only documented methods and shows
+the wrong behavior. If you cannot write one, do not open an issue or a pull
+request.
+
+## Pull Requests
+
+Before submitting a pull request, a human being must have read and approved the
+code.
+
 
 ## Superset merge and history-audit rule (2026-11-18)
 
